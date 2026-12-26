@@ -532,9 +532,15 @@ async function saveBookingFromModal() {
   if (isPast(date)) {
     showMsg('modal-msg','Cannot book in the past.','error'); return;
   }
-  const conflict = allBookings(room).find(b => b.date===date && b.start<end && b.end>start);
-  if (conflict) {
-    showMsg('modal-msg','Conflicts with an existing booking.','error'); return;
+  const findConflict = () => allBookings(room).find(b => b.date===date && b.start<end && b.end>start);
+  if (findConflict()) {
+    // Los datos en memoria pueden ser viejos (otra pestaña, otro usuario): recargar antes de rechazar.
+    setBtn('modal-save-btn', true, 'Checking…');
+    await loadBookings();
+    setBtn('modal-save-btn', false, 'Book');
+    if (!S.user) return;
+    const c = findConflict();
+    if (c) { showMsg('modal-msg', `Conflicts with the ${c.start}–${c.end} booking.`, 'error'); return; }
   }
   setBtn('modal-save-btn', true, 'Booking…');
   const r = await api('addBooking', { room, date, start, end, note });
@@ -748,7 +754,8 @@ function showMsg(id,text,type='') {
 // ─── data ────────────────────────────────────────────────
 async function loadBookings() {
   const r = await api('getBookings',{});
-  S.bookings = r.bookings||[];
+  if (!r.bookings) return; // sin conexión: conservar lo que ya había
+  S.bookings = r.bookings;
   S.bookings.forEach(b=>{ if(b.email && !S.userNames[b.email]) S.userNames[b.email]=b.email; });
   if(S.user?.isAdmin) {
     const ur = await api('getUsers',{});

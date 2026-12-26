@@ -28,7 +28,7 @@ function handleRequest(e) {
     if (publicActions.includes(action)) {
       switch (action) {
         case 'googleAuth':  result = googleAuth(body); break;
-        case 'logout':      result = logout(body); break;
+        case 'logout':      result = withLock(() => logout(body)); break;
       }
     } else {
       const caller = verifyCaller(body);
@@ -38,12 +38,12 @@ function handleRequest(e) {
         switch (action) {
           case 'getBookings':     result = getBookings(body, caller); break;
           case 'addBooking':      result = addBooking(body, caller); break;
-          case 'deleteBooking':   result = deleteBooking(body, caller); break;
+          case 'deleteBooking':   result = withLock(() => deleteBooking(body, caller)); break;
           case 'getUsers':        result = getUsers(caller); break;
-          case 'deleteUser':      result = deleteUser(body, caller); break;
+          case 'deleteUser':      result = withLock(() => deleteUser(body, caller)); break;
           case 'getAllowlist':    result = getAllowlist(caller); break;
-          case 'addAllowlist':    result = addAllowlist(body, caller); break;
-          case 'removeAllowlist': result = removeAllowlist(body, caller); break;
+          case 'addAllowlist':    result = withLock(() => addAllowlist(body, caller)); break;
+          case 'removeAllowlist': result = withLock(() => removeAllowlist(body, caller)); break;
           default: result = { error: 'Unknown action' };
         }
       }
@@ -54,6 +54,24 @@ function handleRequest(e) {
   return ContentService
     .createTextOutput(JSON.stringify(result))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+// Los borrados localizan la fila por índice: sin lock, otro borrado simultáneo
+// desplaza las filas y se elimina la reserva equivocada.
+function withLock(fn) {
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+  } catch (e) {
+    return { error: 'Server busy, try again' };
+  }
+  try {
+    const out = fn();
+    SpreadsheetApp.flush(); // escrito antes de soltar el lock
+    return out;
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 // ─── Verificación del que llama ─────────────────────────
@@ -134,7 +152,7 @@ function googleAuth(body) {
   if (data.aud !== GOOGLE_CLIENT_ID) return { error: 'Token no autorizado para esta app' };
   if (String(data.email_verified) !== 'true') return { error: 'Email no verificado' };
   const email = String(data.email || '').toLowerCase();
-  const name  = data.name || email;
+  const name  = plainText(data.name) || email.split('@')[0]; // nunca el email: el nombre lo ven todos
   const domain = email.split('@')[1];
   if (!GOOGLE_AUTH_DOMAINS.includes(domain)) {
     return { error: 'Dominio ' + domain + ' no permitido para Google Sign-In' };
@@ -203,13 +221,25 @@ function logout(body) {
 }
 
 // Defensive: cells may have been auto-converted by Sheets to Date objects.
+// Fechas y horas se comparan como TEXTO en todo el código (solapes, orden,
+// clave de cancelación), así que deben salir siempre con el mismo ancho:
+// «2027-1-5» → «2027-01-05»; «9:00», « 09:00 », «09:00:00» → «09:00».
+// Con «9:00» sin normalizar, '9:00' < '19:00' es falso y el solape no se ve.
+// Lo que no encaja en el patrón se devuelve tal cual.
 function fmtDateCell(v) {
   if (v instanceof Date) return Utilities.formatDate(v, Session.getScriptTimeZone(), 'yyyy-MM-dd');
-  return String(v);
+  const m = /^\s*(\d{4})-(\d{1,2})-(\d{1,2})\s*$/.exec(String(v));
+  return m ? m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2) : String(v);
 }
 function fmtTimeCell(v) {
   if (v instanceof Date) return Utilities.formatDate(v, Session.getScriptTimeZone(), 'HH:mm');
-  return String(v);
+  const m = /^\s*(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?\s*$/.exec(String(v));
+  return m ? ('0' + m[1]).slice(-2) + ':' + m[2] : String(v);
+}
+// Una celda que empieza por = + - @ la interpreta Sheets como fórmula
+// (p. ej. «=users!D2» publicaría el token de sesión de otro usuario).
+function plainText(v) {
+  return String(v == null ? '' : v).replace(/^[\s=+@'-]+/, '').trim();
 }
 
 function getBookings(body, caller) {
@@ -230,7 +260,7 @@ function getBookings(body, caller) {
         end:   fmtTimeCell(r[3]),
         // Privacidad: el email solo se expone al dueño de la reserva o a un admin.
         email: own ? email : '',
-        note:  r[5],
+        note:  r[5] == null ? '' : String(r[5]),
         userName: nameByEmail[email] || email.split('@')[0]
       };
     });
@@ -239,18 +269,31 @@ function getBookings(body, caller) {
 
 // ─── Endpoints protegidos (caller ya verificado) ────────
 
+const PAST_MSG = 'Cannot book in the past';
+
 function addBooking(body, caller) {
   const email = caller.email;
-  const { room, date, start, end, note } = body;
+  const { room, date, start, end } = body;
+  const note = plainText(body.note);
   if (!room || !date || !start || !end) return { error: 'Missing fields' };
-  if (!note || !String(note).trim()) return { error: 'Subject is required' };
+  if (!note) return { error: 'Subject is required' };
   // Formato estricto: el frontend inserta estos campos en el HTML de todos.
   if (![room, date, start, end].every(v => typeof v === 'string') ||
-      !/^[A-Za-z0-9_-]{1,20}$/.test(room) ||
+      !/^[A-Za-z][A-Za-z0-9_-]{0,19}$/.test(room) ||
       !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
       !/^([01]\d|2[0-3]):[0-5]\d$/.test(start) ||
       !/^([01]\d|2[0-3]):[0-5]\d$/.test(end) ||
       start >= end) return { error: 'Invalid room, date or time' };
+  // Fecha real (2026-02-31 pasa la regex) y no anterior a hoy: el frontend ya
+  // impide reservar en el pasado, aquí se impone también a peticiones directas.
+  const ymd = date.split('-').map(Number);
+  const real = new Date(Date.UTC(ymd[0], ymd[1] - 1, ymd[2]));
+  if (real.getUTCMonth() !== ymd[1] - 1 || real.getUTCDate() !== ymd[2]) {
+    return { error: 'Invalid room, date or time' };
+  }
+  if (date < Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd')) {
+    return { error: PAST_MSG };
+  }
   // Lock: el check de conflicto + appendRow no son atómicos; sin lock,
   // dos peticiones simultáneas pueden crear una doble reserva.
   const lock = LockService.getScriptLock();
@@ -261,17 +304,30 @@ function addBooking(body, caller) {
   }
   try {
     const sheet = getOrCreateSheet('bookings', ['room','date','start','end','email','note']);
-    // Force date/time columns to TEXT to avoid auto-conversion to Date.
-    sheet.getRange('B:D').setNumberFormat('@');
+    // Force date/time/note columns to TEXT to avoid auto-conversion to Date.
+    sheet.getRange('B:F').setNumberFormat('@');
     const data = sheet.getDataRange().getValues().slice(1);
+    // Reintento de una reserva que ya se grabó (la respuesta se perdió por la
+    // red): se confirma en vez de devolver un solape consigo misma.
+    if (data.some(r =>
+      r[0] === room &&
+      fmtDateCell(r[1]) === date &&
+      fmtTimeCell(r[2]) === start &&
+      fmtTimeCell(r[3]) === end &&
+      String(r[4]).toLowerCase() === email &&
+      String(r[5]).trim() === note
+    )) return { ok: true, existing: true };
     const conflict = data.find(r =>
       r[0] === room &&
       fmtDateCell(r[1]) === date &&
       fmtTimeCell(r[2]) < end &&
       fmtTimeCell(r[3]) > start
     );
-    if (conflict) return { error: 'Conflicts with another booking' };
-    sheet.appendRow([room, date, start, end, email, String(note).trim()]);
+    if (conflict) {
+      return { error: 'Conflicts with another booking (' + fmtTimeCell(conflict[2]) + '–' + fmtTimeCell(conflict[3]) + ')' };
+    }
+    sheet.appendRow([room, date, start, end, email, note]);
+    SpreadsheetApp.flush(); // escrito antes de soltar el lock
     return { ok: true };
   } finally {
     lock.releaseLock();
@@ -279,7 +335,10 @@ function addBooking(body, caller) {
 }
 
 function deleteBooking(body, caller) {
-  const { room, date, start, end, email } = body;
+  const { room, email } = body;
+  // La clave llega tal como la tenía el cliente; una página abierta antes de
+  // normalizar aún envía «9:00». Se normalizan los dos lados.
+  const date = fmtDateCell(body.date), start = fmtTimeCell(body.start), end = fmtTimeCell(body.end);
   if (!caller.isAdmin && caller.email !== String(email).toLowerCase()) return { error: 'Forbidden' };
   const sheet = getOrCreateSheet('bookings', ['room','date','start','end','email','note']);
   const data  = sheet.getDataRange().getValues();
@@ -338,6 +397,7 @@ function addAllowlist(body, caller) {
   if (!caller.isAdmin) return { error: 'Sin permiso' };
   const email = String(body.email || '').toLowerCase();
   const sheet = getOrCreateSheet('allowlist', ['email']);
+  if (!/^[a-z0-9][\w.+-]*@[\w-]+(\.[\w-]+)+$/.test(email)) return { error: 'Email no válido' };
   const existing = sheet.getDataRange().getValues().flat().map(e => String(e).toLowerCase());
   if (existing.includes(email)) return { error: 'Ya existe' };
   sheet.appendRow([email]);
