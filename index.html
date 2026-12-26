@@ -933,6 +933,17 @@ function overviewChangeWeek(d) {
   S.ovWeekStart = addDays(S.ovWeekStart, d*7);
   renderOvWeek();
 }
+// Las rejillas horarias pintan la reserva en TODAS las horas que ocupa, no solo en la de inicio.
+function occupies(b, h)  { return b.start < pad(h+1)+':00' && b.end > pad(h)+':00'; }
+function continues(b, h) { return h > 8 && b.start < pad(h)+':00'; } // ya pintada en una fila anterior
+function fillsHour(b, h) { return b.start <= pad(h)+':00' && b.end >= pad(h+1)+':00'; }
+// Inicio propuesto al pulsar una celda: tras la reserva que ocupa el principio de esa hora.
+function freeStart(bs, h) {
+  let t = pad(h)+':00', b;
+  while ((b = bs.find(x => x.start <= t && x.end > t))) t = b.end;
+  return t;
+}
+function detailCall(b) { return `openDetailFromKey('${b.room}','${b.date}','${b.start}','${b.end}','${b.email||''}','${b.type}')`; }
 function renderOvWeek() {
   const ws = S.ovWeekStart;
   const days = Array.from({length:7},(_,i)=>addDays(ws,i));
@@ -963,12 +974,10 @@ function renderOvWeek() {
       ${days.map(d=>{
         const ds=toDS(d); const past=ds<today;
         const evs=evMap[ds]||[];
-        const inHour=evs.filter(({b})=>{
-          const bh=parseInt(b.start.split(':')[0]);
-          return bh===h;
-        });
+        const inHour=evs.filter(({b})=>b.type!=='block' && occupies(b,h) || b.type==='block' && parseInt(b.start)===h);
         const pills=inHour.map(({rm,b})=>{
           const prefix = b.type==='seminar' ? '🔒' : '';
+          if (b.type!=='block' && continues(b,h)) return `<div style="flex:0 0 auto;width:12px;align-self:stretch;background:${rm.bg};border-left:3px solid ${rm.color};border-radius:4px;cursor:pointer;" onclick="event.stopPropagation();${detailCall(b)};" title="${esc(rm.name)} ${b.start}–${b.end}: ${esc(b.note)}"></div>`;
           return `<div style="flex:0 0 auto;max-width:60px;color:${rm.color};background:${rm.bg};cursor:pointer;border-radius:4px;padding:2px 4px;font-size:11px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-left:3px solid ${rm.color};" onclick="event.stopPropagation();openDetailFromKey('${b.room}','${b.date}','${b.start}','${b.end}','${b.email||''}','${b.type}');" title="${esc(rm.name)}: ${esc(b.note)}">${prefix}${b.start}</div>`;
         }).join('');
         const startTime = pad(h)+':00';
@@ -1122,21 +1131,23 @@ function renderRoomWeek(el) {
       ${days.map(d=>{
         const ds=toDS(d); const past=ds<today;
         const blocked = blocksByDay[ds].length > 0;
-        const bs=byDay[ds].filter(b=>parseInt(b.start.split(':')[0])===h);
+        const bs=byDay[ds].filter(b=>occupies(b,h));
+        const full=bs.find(b=>fillsHour(b,h));
         const pills=bs.map((b)=>{
           const isMine=b.type==='user'&&b.email===S.user?.email;
           const isSem=b.type==='seminar';
           const bg = isMine ? rm.bg : rm.light;
           const prefix = isSem ? '🔒 ' : '';
           const safeNote = esc(b.note);
-          return `<div style="flex:0 1 auto;min-width:0;max-width:100%;background:${bg};color:${rm.color};border-radius:4px;padding:2px 4px;font-size:11px;font-weight:500;overflow:hidden;cursor:pointer;" onclick="event.stopPropagation();openDetailFromKey('${b.room}','${b.date}','${b.start}','${b.end}','${b.email||''}','${b.type}');" title="${safeNote}">${prefix}${b.start}–${b.end}<br><span style="font-weight:400;">${safeNote}</span></div>`;
+          if (continues(b,h)) return `<div style="flex:${full?'1 1 auto':'0 1 auto'};align-self:stretch;display:flex;align-items:center;min-width:0;background:${bg};color:${rm.color};border-radius:4px;padding:2px 4px;font-size:11px;overflow:hidden;cursor:pointer;" onclick="event.stopPropagation();${detailCall(b)};" title="${b.start}–${b.end} ${safeNote}">↳ ${b.end}</div>`;
+          return `<div style="flex:${full?'1 1 auto':'0 1 auto'};min-width:0;max-width:100%;background:${bg};color:${rm.color};border-radius:4px;padding:2px 4px;font-size:11px;font-weight:500;overflow:hidden;cursor:pointer;" onclick="event.stopPropagation();openDetailFromKey('${b.room}','${b.date}','${b.start}','${b.end}','${b.email||''}','${b.type}');" title="${safeNote}">${prefix}${b.start}–${b.end}<br><span style="font-weight:400;">${safeNote}</span></div>`;
         }).join('');
-        const startTime = pad(h)+':00';
-        const disabled = past || blocked;
-        const cellClick = disabled ? '' : `openBookingModal({room:'${room}',date:'${ds}',start:'${startTime}'})`;
+        const startTime = freeStart(byDay[ds], h);
+        const disabled = past || blocked || !!full;
+        const cellClick = full ? detailCall(full) : disabled ? '' : `openBookingModal({room:'${room}',date:'${ds}',start:'${startTime}'})`;
         const plus = disabled ? '' : '<div style="flex:1;min-width:16px;color:var(--text-3);font-size:14px;text-align:right;padding-right:4px;align-self:center;">＋</div>';
         const bgCell = past ? '#fafaf9' : (blocked ? rm.light : '');
-        return `<div style="border-left:1px solid var(--border);min-height:44px;padding:2px 3px;display:flex;gap:2px;align-items:center;background:${bgCell};cursor:${disabled?'default':'pointer'};opacity:${blocked?0.6:1};" onclick="${cellClick}" title="${blocked?'Blocked all day':(past?'':'Click to book')}">${pills}${plus}</div>`;
+        return `<div style="border-left:1px solid var(--border);min-height:44px;padding:2px 3px;display:flex;gap:2px;align-items:center;background:${bgCell};cursor:${disabled&&!full?'default':'pointer'};opacity:${blocked?0.6:1};" onclick="${cellClick}" title="${blocked?'Blocked all day':(full?'Booked':past?'':'Click to book')}">${pills}${plus}</div>`;
       }).join('')}
     </div>`;
   });
@@ -1166,24 +1177,26 @@ function renderRoomDay(el) {
   }
   html += `<div style="overflow-x:auto;"><div style="display:grid;grid-template-columns:44px 1fr;min-width:300px;">`;
   hours.forEach(h=>{
-    const inHour=bs.filter(b=>parseInt(b.start.split(':')[0])===h);
+    const inHour=bs.filter(b=>occupies(b,h));
+    const full=inHour.find(b=>fillsHour(b,h));
     const pills=inHour.map((b)=>{
       const isMine=b.type==='user'&&b.email===S.user?.email;
       const isSem=b.type==='seminar';
       const bg = isMine ? rm.bg : rm.light;
       const who = isSem ? 'Seminar' : (isMine?'You':(b.userName||S.userNames[b.email]||b.email));
       const prefix = isSem ? '🔒 ' : '';
-      return `<div style="flex:0 1 auto;min-width:0;max-width:100%;background:${bg};color:${rm.color};border-radius:4px;padding:4px 8px;font-size:12px;font-weight:500;margin:1px;cursor:pointer;overflow:hidden;" onclick="event.stopPropagation();openDetailFromKey('${b.room}','${b.date}','${b.start}','${b.end}','${b.email||''}','${b.type}');">
+      if (continues(b,h)) return `<div style="flex:${full?'1 1 auto':'0 1 auto'};align-self:stretch;display:flex;align-items:center;min-width:0;background:${bg};color:${rm.color};border-radius:4px;padding:4px 8px;font-size:12px;margin:1px;cursor:pointer;overflow:hidden;" onclick="event.stopPropagation();${detailCall(b)};">↳ until ${b.end} · ${esc(who)}</div>`;
+      return `<div style="flex:${full?'1 1 auto':'0 1 auto'};min-width:0;max-width:100%;background:${bg};color:${rm.color};border-radius:4px;padding:4px 8px;font-size:12px;font-weight:500;margin:1px;cursor:pointer;overflow:hidden;" onclick="event.stopPropagation();openDetailFromKey('${b.room}','${b.date}','${b.start}','${b.end}','${b.email||''}','${b.type}');">
         ${prefix}${b.start}–${b.end} · ${esc(who)}${b.note?' · '+esc(b.note):''}
       </div>`;
     }).join('');
-    const startTime = pad(h)+':00';
-    const disabled = past || blocked;
-    const cellClick = disabled ? '' : `openBookingModal({room:'${room}',date:'${ds}',start:'${startTime}'})`;
+    const startTime = freeStart(bs, h);
+    const disabled = past || blocked || !!full;
+    const cellClick = full ? detailCall(full) : disabled ? '' : `openBookingModal({room:'${room}',date:'${ds}',start:'${startTime}'})`;
     const plus = disabled ? '' : '<div style="flex:1;min-width:16px;color:var(--text-3);font-size:14px;text-align:right;padding-right:6px;align-self:center;">＋</div>';
     const bgCell = past ? '#fafaf9' : (blocked ? rm.light : '');
     html+=`<div style="font-size:14px;font-weight:600;color:var(--text);font-family:monospace;padding:8px 14px 8px 10px;text-align:right;border-bottom:1px solid var(--border);">${pad(h)}:00</div>
-      <div style="border-left:1px solid var(--border);border-bottom:1px solid var(--border);padding:3px;display:flex;gap:3px;align-items:center;min-height:52px;background:${bgCell};cursor:${disabled?'default':'pointer'};opacity:${blocked?0.6:1};" onclick="${cellClick}" title="${blocked?'Blocked all day':(past?'':'Click to book')}">${pills}${plus}</div>`;
+      <div style="border-left:1px solid var(--border);border-bottom:1px solid var(--border);padding:3px;display:flex;gap:3px;align-items:center;min-height:52px;background:${bgCell};cursor:${disabled&&!full?'default':'pointer'};opacity:${blocked?0.6:1};" onclick="${cellClick}" title="${blocked?'Blocked all day':(full?'Booked':past?'':'Click to book')}">${pills}${plus}</div>`;
   });
   html+=`</div></div>`;
   el.innerHTML=html;
