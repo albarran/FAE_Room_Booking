@@ -150,7 +150,7 @@ el backend los verifica server-side; no se acepta ya un `requester` desde el cli
    - `https://albarran.github.io` (producción)
    - `http://localhost:8000` (si pruebas en local)
 5. Copiar el Client ID `<...>.apps.googleusercontent.com` y pegarlo en:
-   - `apps_script/Code.gs` → constante `GOOGLE_CLIENT_ID`
+   - `apps_script/Config.gs` → constante `GOOGLE_CLIENT_ID`
    - `config.js` → constante `GOOGLE_CLIENT_ID`
 
 ---
@@ -202,7 +202,7 @@ Definidos en el array `SEMINARS` dentro de `config.js` (hardcoded, no en la Shee
 Para añadir seminarios: editar el array `SEMINARS` en `config.js`.
 El backend lee `SEMINARS` y `BLOCKS` del `config.js` publicado (`FRONTEND_CONFIG_URL` en `Config.gs`,
 caché de 5 min) y rechaza las reservas que los pisen; no hay que desplegarlo al cambiar la lista.
-Las entradas deben ser objetos planos con valores entre comillas simples o dobles.
+Las entradas deben ser objetos planos con valores entre comillas simples o dobles, con las horas en dos cifras (`09:30`).
 
 | ID | Espacio | Fecha | Horario | Ponente |
 |----|---------|-------|---------|---------|
@@ -254,6 +254,7 @@ S = {
 - [x] Auto-logout en cliente si el backend responde `No autenticado`
 - [x] Escapado XSS (`esc()`) en todos los `innerHTML` con datos de usuario
 - [x] `LockService` en `addBooking` (evita doble reserva por carrera)
+- [x] El backend también rechaza reservas sobre seminarios y bloqueos
 - [ ] Mover seminarios a la Sheet para gestión sin editar código
 - [ ] Notificaciones por email al reservar/cancelar (Apps Script MailApp)
 - [x] Retirada la vía de contraseña (`login`/`register`); solo Google
@@ -262,11 +263,33 @@ S = {
 
 ---
 
+## Pruebas y trampas conocidas
+
+```bash
+cd ~/Github/FAE_Room_Booking
+node tests/run.js && node tests/sem.js && node tests/vistas.js   # segundos; no tocan nada real
+```
+
+Ejecutan los `.gs` y el `index.html` reales contra una Sheet simulada. `run.js` cubre también
+`FAE_Despachos_Compartidos`, que tiene que estar clonado al lado.
+
+- La Sheet guarda «9:00» aunque el formulario envíe «09:00», y las horas se comparan como texto:
+  leer siempre con `fmtTimeCell`/`fmtDateCell`, nunca la celda directa.
+- `appendRow` interpreta `=`, `+`, `-`, `@` como fórmula: todo texto de usuario pasa por `plainText()`.
+- Escribir o borrar filas, siempre bajo lock y con `SpreadsheetApp.flush()` antes de soltarlo.
+- Backend y frontend se despliegan por separado: `apps_script/deploy.fish "mensaje"` y `git push`.
+  Desplegar una versión nueva no actualiza otros despliegues activos (`clasp list-deployments`).
+- El push a `dfae-ua` puede tardar unos 2 minutos sin mostrar nada (`gh` espera al llavero): no cortarlo.
+- Por decisión de Pedro (2026-12-26), entra cualquier cuenta de Gmail y se puede reservar una hora ya
+  pasada del día en curso.
+
+---
+
 ## Cómo desplegar cambios
 
 ```bash
 cd ~/Github/FAE_Room_Booking
-git add .
+git add RUTAS
 git commit -m "descripción del cambio"
 git push origin main
 # GitHub Pages actualiza en ~1 minuto (en ambos espejos)
