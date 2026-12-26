@@ -40,14 +40,13 @@ Se sincronizan con [`clasp`](https://github.com/google/clasp).
 
 ## Google Sheet (base de datos)
 
-**ID**: `15un5CC9Qboc3OsAoe1yhXkdC9mwLeNcQhkb7Jr_DGJw`
-**URL**: https://docs.google.com/spreadsheets/d/15un5CC9Qboc3OsAoe1yhXkdC9mwLeNcQhkb7Jr_DGJw/edit
+**ID**: constante `SHEET_ID` de `apps_script/Config.gs`; la URL es `https://docs.google.com/spreadsheets/d/<SHEET_ID>/edit`
 **Propietario**: pedro.albarran@gmail.com
 
 ⚠️ **IMPORTANTE — Seguridad**: la Sheet tiene acceso **Restringido** (solo el propietario).
-Nunca cambiar a "Cualquiera con el enlace". El ID de la Sheet solo debe aparecer
-en el Apps Script (que corre en servidores de Google) y en este CLAUDE.md (privado).
-Nunca incluir el ID en el README ni en ningún fichero público del repo.
+Nunca cambiar a "Cualquiera con el enlace". El repo es público y el ID figura en
+`Config.gs` y en el historial de git, así que la protección de los datos es ese
+acceso restringido. No escribir en este repo nada que deba ser privado.
 
 ### Schema
 
@@ -94,7 +93,7 @@ El código completo vive en `apps_script/Code.gs`. Para editarlo:
 ### Constantes a configurar en el Apps Script
 
 ```javascript
-const SHEET_ID         = '15un5CC9Qboc3OsAoe1yhXkdC9mwLeNcQhkb7Jr_DGJw';
+const SHEET_ID         = '<sheet-id>';
 const ADMIN_EMAILS     = ['pedro.albarran@gmail.com'];
 const GOOGLE_CLIENT_ID = '<...>.apps.googleusercontent.com';  // OAuth Client ID
 const GOOGLE_AUTH_DOMAINS = ['gcloud.ua.es', 'gmail.com'];
