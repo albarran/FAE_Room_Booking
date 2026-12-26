@@ -55,15 +55,18 @@ Nunca incluir el ID en el README ni en ningún fichero público del repo.
 **bookings**: `room | date | start | end | email | note`
 **allowlist**: `email`
 
-- `auth_type` ∈ {`google`, `password`}. Usuarios Google tienen `pass` vacío.
-- `session_token`/`session_expires` se rellenan al login con contraseña;
-  se valida en cada request protegido.
+- El acceso es solo con Google. La columna `pass` se conserva vacía porque el
+  código direcciona `users` por índice de columna: no borrarla ni reordenar.
+- `auth_type`: `google` en toda fila que ha entrado con Google. Las filas
+  antiguas con `password` (o vacío) no pueden iniciar sesión y sus tokens
+  se rechazan.
+- `session_token`/`session_expires` los rellena `googleAuth`; `verifySession`
+  los valida en cada request protegido y exige `auth_type=google`.
 - Migración del schema antiguo (3 cols): ejecutar `migrateUsers()` una vez
   desde el editor de Apps Script.
-
-⚠️ Las contraseñas (usuarios `@ua.es` y similares) siguen en texto plano.
-Mitigado por session tokens (no hace falta enviar contraseña en cada request),
-pero migrar a hash SHA-256 cliente sigue siendo deseable.
+- Contraseñas antiguas en texto plano: ejecutar `clearLegacyPasswords()` una
+  vez desde el editor, siempre DESPUÉS de publicar el backend sin `login`. Vacía la columna `pass` sin borrar filas ni tocar las
+  sesiones. Ninguna acción web la invoca.
 
 ---
 
@@ -95,21 +98,19 @@ const SHEET_ID         = '15un5CC9Qboc3OsAoe1yhXkdC9mwLeNcQhkb7Jr_DGJw';
 const ADMIN_EMAILS     = ['pedro.albarran@gmail.com'];
 const GOOGLE_CLIENT_ID = '<...>.apps.googleusercontent.com';  // OAuth Client ID
 const GOOGLE_AUTH_DOMAINS = ['gcloud.ua.es', 'gmail.com'];
-const PASSWORD_DOMAINS    = ['ua.es'];
+const AUTO_ALLOWED_DOMAINS = ['gcloud.ua.es', 'gmail.com'];
 ```
 
 ### Endpoints
 
 Todas las llamadas son POST con body JSON. Endpoints protegidos requieren
-`idToken` (auth Google) **o** `sessionToken` (auth password) en el body —
+`sessionToken` (emitido por `googleAuth`) o, como fallback, `idToken` de Google en el body —
 el backend los verifica server-side; no se acepta ya un `requester` desde el cliente.
 
 | Action | Params | Auth | Descripción |
 |--------|--------|------|-------------|
 | `googleAuth` | `idToken` | público | Valida ID token Google, registra al usuario si es nuevo y devuelve `sessionToken` (7 días) |
-| `login` | `email, pass` | público | Login con contraseña, devuelve `sessionToken` |
 | `logout` | `sessionToken` | público | Invalida la sesión actual |
-| `register` | `email, name, pass` | público | Crea cuenta (solo dominios no-Google + allowlist) |
 | `getBookings` | `room?` | token | Lista reservas; `email` solo se devuelve al dueño o admin, el resto ve `userName` |
 | `addBooking` | `room, date, start, end, note` | token | Reserva a nombre del caller verificado |
 | `deleteBooking` | `room, date, start, end, email` | token | Borra (caller debe ser dueño o admin) |
@@ -123,17 +124,17 @@ el backend los verifica server-side; no se acepta ya un `requester` desde el cli
 
 ## Autenticación y permisos
 
-- **Dos vías de auth**:
-  - **Google Sign-In** (`@gcloud.ua.es`, `@gmail.com`): GSI client-side → ID token →
-    backend valida en `https://oauth2.googleapis.com/tokeninfo` y comprueba `aud === GOOGLE_CLIENT_ID`.
-    El backend **canjea el idToken por un `sessionToken` propio** (7 días) porque
-    el idToken de Google caduca a la hora. No se almacena contraseña.
-  - **Email + contraseña** (`@ua.es` y otros sin Google Workspace): backend valida contra
-    columna `pass` y devuelve `sessionToken` (UUID v4, TTL 7 días, guardado en `users.session_token`).
+- **Única vía de auth: Google Sign-In** (`@gcloud.ua.es`, `@gmail.com`): GSI client-side → ID token →
+  backend valida en `https://oauth2.googleapis.com/tokeninfo` y comprueba `aud === GOOGLE_CLIENT_ID`.
+  El backend **canjea el idToken por un `sessionToken` propio** (UUID v4, TTL 7 días,
+  guardado en `users.session_token`) porque el idToken de Google caduca a la hora.
   - El frontend persiste el token en `localStorage['fae_session']`.
-- **Allowlist**: solo emails en la pestaña `allowlist` pueden registrarse / autenticarse
-  con Google. Comprobada en ambos flujos.
-- **Admin**: array `ADMIN_EMAILS` en `Code.gs`. Admin actual: `pedro.albarran@gmail.com`.
+  - El login con email + contraseña y el registro se retiraron (acciones `login` y
+    `register` eliminadas: sin sesión responden `No autenticado` y con sesión `Unknown action`).
+- **Allowlist**: un email entra si es admin, si su dominio está en `AUTO_ALLOWED_DOMAINS`
+  o si figura en la pestaña `allowlist`. En todos los casos el dominio debe estar
+  además en `GOOGLE_AUTH_DOMAINS`.
+- **Admin**: array `ADMIN_EMAILS` en `Config.gs`. Admin actual: `pedro.albarran@gmail.com`.
   Para añadir admins: modificar array + `clasp push` + `clasp deploy`.
 - **Modelo de confianza**: el backend extrae el email del caller del token verificado,
   nunca del body. `addBooking` reserva siempre a nombre del caller verificado
@@ -215,8 +216,7 @@ Para añadir seminarios: editar el array `SEMINARS` en `config.js`.
 ## Estado del frontend
 
 ### Pantallas
-- `screen-login` — Login con email y contraseña
-- `screen-register` — Registro de cuenta nueva
+- `screen-login` — Login con Google
 - `screen-overview` — Vista principal: Espacios (tarjetas) / Mes (4 espacios) / Semana (4 espacios)
 - `screen-room` — Detalle de un espacio con vistas Día / Semana / Mes
 - `screen-admin` — Panel admin: Usuarios / Reservas / Emails permitidos
@@ -226,7 +226,7 @@ Para añadir seminarios: editar el array `SEMINARS` en `config.js`.
 S = {
   user: null,           // { email, name, isAdmin, authType }
   idToken: null,        // Google ID token (auth = 'google')
-  sessionToken: null,   // session token (auth = 'password')
+  sessionToken: null,   // session token propio (emitido por googleAuth)
   bookings: [],         // reservas de usuarios cargadas desde la Sheet
   userNames: {},        // cache email → nombre
   ovView: 'rooms',      // vista overview: 'rooms' | 'month' | 'week'
@@ -246,7 +246,7 @@ S = {
 ## Pendiente / Roadmap
 
 - [x] Login con Google OAuth para `@gcloud.ua.es` y `@gmail.com`
-- [x] Session tokens para auth con contraseña (sustituye el `requester` falsificable)
+- [x] Session tokens (sustituyen el `requester` falsificable)
 - [x] Session token también para Google (canje en `googleAuth`; idToken caducaba a la hora)
 - [x] Mostrar nombre en lugar de email en slots para usuarios no-admin
 - [x] Auto-logout en cliente si el backend responde `No autenticado`
@@ -254,7 +254,7 @@ S = {
 - [x] `LockService` en `addBooking` (evita doble reserva por carrera)
 - [ ] Mover seminarios a la Sheet para gestión sin editar código
 - [ ] Notificaciones por email al reservar/cancelar (Apps Script MailApp)
-- [ ] Migrar contraseñas a hash SHA-256 en cliente
+- [x] Retirada la vía de contraseña (`login`/`register`); solo Google
 - [ ] Soporte para reservas recurrentes
 - [ ] Exportar a .ics / Google Calendar
 

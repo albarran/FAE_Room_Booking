@@ -283,45 +283,8 @@ tr:last-child td { border-bottom: none; }
     <p style="font-size:13px;color:var(--text-2);margin-bottom:6px;margin-top:1.5rem;">Google account (<code>@gcloud.ua.es</code> or <code>@gmail.com</code>)</p>
     <div id="google-btn-container" style="margin-bottom:8px;min-height:44px;"></div>
     <div id="login-msg"></div>
-
-    <!-- ──────────────────────────────────────────────────────────
-         Password login disabled. Kept for future reactivation.
-         To re-enable: uncomment the block below.
-    ─────────────────────────────────────────────────────────── -->
-    <!--
-    <div style="display:flex;align-items:center;gap:10px;margin:1.25rem 0;color:var(--text-3);font-size:12px;">
-      <div style="flex:1;height:1px;background:var(--border);"></div>
-      <span>or</span>
-      <div style="flex:1;height:1px;background:var(--border);"></div>
-    </div>
-    <p style="font-size:13px;color:var(--text-2);margin-bottom:8px;">Email + password (<code>@ua.es</code> and others)</p>
-    <div class="form-group"><label>Email</label><input type="email" id="login-email" placeholder="you@ua.es" onkeydown="if(event.key==='Enter')doLogin()" /></div>
-    <div class="form-group"><label>Password</label><input type="password" id="login-pass" placeholder="••••••" onkeydown="if(event.key==='Enter')doLogin()" /></div>
-    <button class="primary" style="width:100%;margin-top:12px;" id="login-btn" onclick="doLogin()">Sign in</button>
-    <p style="text-align:center;margin-top:1rem;font-size:13px;color:var(--text-2);">First time with password? <span class="link" onclick="showScreen('screen-register')">Create account</span></p>
-    -->
   </div>
 </div>
-
-<!-- REGISTER (disabled together with password login).
-     To re-enable: uncomment this block.
-<div id="screen-register" class="screen">
-  <div class="login-wrap">
-    <h1>Create account</h1>
-    <p style="margin-bottom:0.5rem;">For <code>@ua.es</code> only. If you have <code>@gcloud.ua.es</code> or <code>@gmail.com</code> → go back and use "Continue with Google".</p>
-    <div class="msg" style="background:var(--warn-bg);color:var(--warn);margin-bottom:1rem;font-size:13px;">
-      ⚠️ The password you choose must be DIFFERENT from your UACloud password (campus virtual). This is an independent system.
-    </div>
-    <div class="form-group"><label>Full name</label><input type="text" id="reg-name" placeholder="e.g. Pedro Albarrán" /></div>
-    <div class="form-group"><label>Email</label><input type="email" id="reg-email" placeholder="you@ua.es" /></div>
-    <div class="form-group"><label>Password (NOT the UACloud one)</label><input type="password" id="reg-pass" placeholder="Minimum 6 characters" /></div>
-    <div id="reg-msg"></div>
-    <button class="primary" style="width:100%;margin-top:12px;" id="reg-btn" onclick="doRegister()">Sign up</button>
-    <p style="text-align:center;margin-top:1rem;font-size:13px;"><span class="link" onclick="showScreen('screen-login')">← Back</span></p>
-  </div>
-</div>
--->
-<div id="screen-register" class="screen"></div>
 
 <!-- OVERVIEW -->
 <div id="screen-overview" class="screen">
@@ -453,7 +416,7 @@ tr:last-child td { border-bottom: none; }
 let S = {
   user: null,
   idToken: null,        // Google ID token (auth google)
-  sessionToken: null,   // session token (auth password)
+  sessionToken: null,   // session token propio (emitido por googleAuth)
   bookings: [],
   userNames: {},
   // overview
@@ -716,24 +679,6 @@ function restoreSession() {
   } catch (e) { return false; }
 }
 
-// Login con email + password (dominios sin Google Auth, ej. @ua.es)
-async function doLogin() {
-  const email = document.getElementById('login-email').value.trim().toLowerCase();
-  const pass  = document.getElementById('login-pass').value;
-  const domain = email.split('@')[1] || '';
-  if (GOOGLE_AUTH_DOMAINS.includes(domain)) {
-    showMsg('login-msg', `For @${domain} use the "Continue with Google" button above.`, 'error');
-    return;
-  }
-  showMsg('login-msg',''); setBtn('login-btn',true,'Signing in…');
-  const r = await api('login', { email, pass });
-  setBtn('login-btn', false, 'Sign in');
-  if (r.error) { showMsg('login-msg', r.error, 'error'); return; }
-  S.sessionToken = r.sessionToken;
-  S.idToken = null;
-  applyLoggedIn(r);
-}
-
 // Callback de Google Identity Services
 async function handleGoogleSignIn(response) {
   if (!response || !response.credential) return;
@@ -774,33 +719,9 @@ function initGoogleSignIn() {
   );
 }
 
-async function doRegister() {
-  const name  = document.getElementById('reg-name').value.trim();
-  const email = document.getElementById('reg-email').value.trim().toLowerCase();
-  const pass  = document.getElementById('reg-pass').value;
-  showMsg('reg-msg','');
-  if (!name || !email || !pass) { showMsg('reg-msg','Fill all fields.','error'); return; }
-  if (pass.length < 6)           { showMsg('reg-msg','Password must be at least 6 characters.','error'); return; }
-  const domain = email.split('@')[1] || '';
-  if (GOOGLE_AUTH_DOMAINS.includes(domain)) {
-    showMsg('reg-msg', `For @${domain} no signup needed: use "Continue with Google".`, 'error');
-    return;
-  }
-  setBtn('reg-btn', true, 'Signing up…');
-  const r = await api('register', { name, email, pass });
-  setBtn('reg-btn', false, 'Sign up');
-  if (r.error) { showMsg('reg-msg', r.error, 'error'); return; }
-  showMsg('reg-msg', 'Account created. You can now sign in.', 'success');
-  setTimeout(() => showScreen('screen-login'), 1400);
-}
-
 function clearSessionState() {
   S.user = null; S.bookings = []; S.idToken = null; S.sessionToken = null;
   localStorage.removeItem('fae_session');
-  // Inputs de password pueden no existir (login con contraseña deshabilitado).
-  ['login-email','login-pass'].forEach(id => {
-    const el = document.getElementById(id); if (el) el.value = '';
-  });
 }
 function forceLogout(msg) {
   clearSessionState();
@@ -1359,11 +1280,11 @@ async function renderAdminAllowlist() {
   el.innerHTML='<div class="loading"><span class="spinner"></span>Loading…</div>';
   const r=await api('getAllowlist',{});
   const list=r.allowlist||[];
-  el.innerHTML=`<p style="font-size:13px;color:var(--text-2);margin-bottom:1rem;">Only emails on this list can create an account.</p>
+  el.innerHTML=`<p style="font-size:13px;color:var(--text-2);margin-bottom:1rem;">Any @gcloud.ua.es or @gmail.com Google account can sign in. This list only matters if AUTO_ALLOWED_DOMAINS is narrowed in the backend.</p>
   <table style="margin-bottom:1rem;"><thead><tr><th>Email</th><th></th></tr></thead><tbody>${
     list.map(e=>`<tr><td>${esc(e)}</td><td><button class="danger" onclick="removeAllow('${esc(e)}')" ${e===S.user.email?'disabled':''}>Remove</button></td></tr>`).join('')
   }</tbody></table>
-  <div class="flex"><input type="email" id="new-allow" placeholder="new@ua.es" style="max-width:280px;" /><button onclick="addAllow()">Add</button></div>
+  <div class="flex"><input type="email" id="new-allow" placeholder="new@gcloud.ua.es" style="max-width:280px;" /><button onclick="addAllow()">Add</button></div>
   <div id="allow-msg" style="font-size:13px;margin-top:8px;"></div>`;
 }
 async function addAllow() {

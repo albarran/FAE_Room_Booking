@@ -17,10 +17,9 @@ Sistema de reserva de despachos y salas de reunión del Departamento de Fundamen
 
 ## Cómo usarlo
 
-1. **Solicita acceso**: pide al administrador que añada tu email a la lista de autorizados.
-2. **Crea tu cuenta**: ve a "Crear cuenta", introduce tu email y elige una contraseña.
-3. **Reserva**: selecciona un espacio → navega al día → indica hora de inicio y fin → Reservar.
-4. **Cancela**: solo puedes cancelar tus propias reservas. El administrador puede cancelar cualquiera.
+1. **Entra con Google**: pulsa "Continue with Google" con tu cuenta `@gcloud.ua.es` o `@gmail.com`. La app no usa contraseña propia ni registro.
+2. **Reserva**: selecciona un espacio → navega al día → indica hora de inicio y fin → Reservar.
+3. **Cancela**: solo puedes cancelar tus propias reservas. El administrador puede cancelar cualquiera.
 
 ## Seminarios programados (bloqueados automáticamente)
 
@@ -35,4 +34,4 @@ Sistema de reserva de despachos y salas de reunión del Departamento de Fundamen
 
 ## Administración
 
-Contacta con Pedro Albarrán para que añadan tu email a la lista de usuarios autorizados.
+Contacta con Pedro Albarrán para cualquier problema de acceso.

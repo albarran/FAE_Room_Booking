@@ -1,6 +1,6 @@
 // ╭──────────────────────────────────────────────────────────╮
 // │ Reserva Espacios FAE — Backend (Google Apps Script)      │
-// │ Auth: Google OAuth + password con session token          │
+// │ Auth: Google OAuth + session token propio                │
 // │ Constantes en Config.gs (NO editar aquí).                │
 // ╰──────────────────────────────────────────────────────────╯
 
@@ -24,11 +24,9 @@ function handleRequest(e) {
   const action = (e.parameter && e.parameter.action) || body.action;
   let result;
   try {
-    const publicActions = ['login', 'register', 'googleAuth', 'logout'];
+    const publicActions = ['googleAuth', 'logout'];
     if (publicActions.includes(action)) {
       switch (action) {
-        case 'login':       result = login(body); break;
-        case 'register':    result = register(body); break;
         case 'googleAuth':  result = googleAuth(body); break;
         case 'logout':      result = logout(body); break;
       }
@@ -62,7 +60,7 @@ function handleRequest(e) {
 
 function verifyCaller(body) {
   if (body.idToken)      return verifyGoogleToken(body.idToken);
-  if (body.sessionToken) return verifyPasswordSession(body.sessionToken);
+  if (body.sessionToken) return verifySession(body.sessionToken);
   return null;
 }
 
@@ -86,18 +84,21 @@ function verifyGoogleToken(idToken) {
   };
 }
 
-function verifyPasswordSession(token) {
+// Valida el sessionToken emitido por googleAuth. Solo valen las filas con
+// auth_type=google: las sesiones antiguas de contraseña quedan rechazadas.
+function verifySession(token) {
+  if (!token) return null;
   const sheet = usersSheet();
   const data = sheet.getDataRange().getValues();
   const now = Date.now();
   for (let i = 1; i < data.length; i++) {
-    if (data[i][3] === token && Number(data[i][4]) > now) {
+    if (data[i][3] === token && Number(data[i][4]) > now && data[i][5] === 'google') {
       const email = String(data[i][0]).toLowerCase();
       return {
         email,
         name: data[i][1],
         isAdmin: ADMIN_EMAILS.includes(email),
-        authType: data[i][5] || 'password'
+        authType: 'google'
       };
     }
   }
@@ -140,29 +141,42 @@ function googleAuth(body) {
   }
   if (!isEmailAuthorized(email)) return { error: 'Email no autorizado por el administrador' };
 
-  // Upsert usuario (sin password, marca auth_type=google).
-  const sheet = usersSheet();
-  const all = sheet.getDataRange().getValues();
-  let row = -1;
-  for (let i = 1; i < all.length; i++) {
-    if (String(all[i][0]).toLowerCase() === email) {
-      sheet.getRange(i + 1, 2).setValue(name);
-      sheet.getRange(i + 1, 6).setValue('google');
-      row = i + 1;
-      break;
-    }
-  }
-  if (row < 0) {
-    sheet.appendRow([email, name, '', '', '', 'google']);
-    row = sheet.getLastRow();
-  }
-
-  // Emitir sessionToken propio: el idToken de Google caduca a la hora;
-  // este token dura SESSION_TTL_MS y se valida igual que el de password.
   const token   = Utilities.getUuid();
   const expires = Date.now() + SESSION_TTL_MS;
-  sheet.getRange(row, 4).setValue(token);
-  sheet.getRange(row, 5).setValue(expires);
+  // Lock: con dos altas simultáneas, getLastRow() podría dar la fila del otro.
+  const lock = LockService.getScriptLock();
+  try {
+    lock.waitLock(10000);
+  } catch (e) {
+    return { error: 'Server busy, try again' };
+  }
+  try {
+    // Upsert usuario (columna `pass` vacía, marca auth_type=google).
+    const sheet = usersSheet();
+    const all = sheet.getDataRange().getValues();
+    let row = -1;
+    for (let i = 1; i < all.length; i++) {
+      if (String(all[i][0]).toLowerCase() === email) {
+        sheet.getRange(i + 1, 2).setValue(name);
+        row = i + 1;
+        break;
+      }
+    }
+    if (row < 0) {
+      sheet.appendRow([email, name, '', '', '', 'google']);
+      row = sheet.getLastRow();
+    }
+
+    // Emitir sessionToken propio: el idToken de Google caduca a la hora;
+    // este token dura SESSION_TTL_MS y lo valida verifySession.
+    sheet.getRange(row, 4).setValue(token);
+    sheet.getRange(row, 5).setValue(expires);
+    // Al final: así un token antiguo de contraseña nunca coincide con auth_type=google.
+    sheet.getRange(row, 6).setValue('google');
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
 
   return {
     ok: true,
@@ -172,32 +186,6 @@ function googleAuth(body) {
     authType: 'google',
     sessionToken: token
   };
-}
-
-function login(body) {
-  const email = String(body.email || '').toLowerCase();
-  const pass  = body.pass;
-  const sheet = usersSheet();
-  const data  = sheet.getDataRange().getValues();
-  for (let i = 1; i < data.length; i++) {
-    const rowEmail = String(data[i][0]).toLowerCase();
-    const rowType  = data[i][5] || 'password';
-    if (rowEmail === email && data[i][2] === pass && rowType !== 'google') {
-      const token   = Utilities.getUuid();
-      const expires = Date.now() + SESSION_TTL_MS;
-      sheet.getRange(i + 1, 4).setValue(token);
-      sheet.getRange(i + 1, 5).setValue(expires);
-      return {
-        ok: true,
-        name: data[i][1],
-        email,
-        isAdmin: ADMIN_EMAILS.includes(email),
-        sessionToken: token,
-        authType: 'password'
-      };
-    }
-  }
-  return { error: 'Credenciales incorrectas' };
 }
 
 function logout(body) {
@@ -211,23 +199,6 @@ function logout(body) {
       break;
     }
   }
-  return { ok: true };
-}
-
-function register(body) {
-  const email = String(body.email || '').toLowerCase();
-  const name  = body.name;
-  const pass  = body.pass;
-  if (!email || !name || !pass) return { error: 'Faltan campos' };
-  const domain = email.split('@')[1];
-  if (GOOGLE_AUTH_DOMAINS.includes(domain)) {
-    return { error: 'Para @' + domain + ' usa "Entrar con Google"' };
-  }
-  if (!isEmailAuthorized(email)) return { error: 'Email no autorizado' };
-  const sheet = usersSheet();
-  const data  = sheet.getDataRange().getValues();
-  if (data.find(r => String(r[0]).toLowerCase() === email)) return { error: 'Email ya registrado' };
-  sheet.appendRow([email, name, pass, '', '', 'password']);
   return { ok: true };
 }
 
@@ -273,6 +244,13 @@ function addBooking(body, caller) {
   const { room, date, start, end, note } = body;
   if (!room || !date || !start || !end) return { error: 'Missing fields' };
   if (!note || !String(note).trim()) return { error: 'Subject is required' };
+  // Formato estricto: el frontend inserta estos campos en el HTML de todos.
+  if (![room, date, start, end].every(v => typeof v === 'string') ||
+      !/^[A-Za-z0-9_-]{1,20}$/.test(room) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !/^([01]\d|2[0-3]):[0-5]\d$/.test(start) ||
+      !/^([01]\d|2[0-3]):[0-5]\d$/.test(end) ||
+      start >= end) return { error: 'Invalid room, date or time' };
   // Lock: el check de conflicto + appendRow no son atómicos; sin lock,
   // dos peticiones simultáneas pueden crear una doble reserva.
   const lock = LockService.getScriptLock();
@@ -429,4 +407,23 @@ function migrateUsers() {
     vals.forEach((r, i) => { if (!r[0]) vals[i][0] = 'password'; });
     range.setValues(vals);
   }
+}
+
+// Ejecutar DESPUÉS de publicar este backend: el `login` antiguo aceptaría la
+// contraseña vacía. UNA VEZ, a mano, desde el editor (no hay acción web
+// que la invoque: handleRequest no la enruta). Vacía la columna `pass` de
+// todas las filas de `users`. No borra filas ni toca session_token,
+// session_expires ni auth_type, así que las sesiones de Google siguen vivas.
+function clearLegacyPasswords() {
+  const sheet = usersSheet();
+  const n = sheet.getLastRow() - 1;
+  if (n < 1) { Logger.log('users sin filas de datos'); return 0; }
+  if (String(sheet.getRange(1, 3).getValue()) !== 'pass') {
+    throw new Error('La columna 3 de users no es `pass`; no se toca nada');
+  }
+  const range = sheet.getRange(2, 3, n, 1);
+  const filled = range.getValues().filter(r => r[0] !== '').length;
+  range.clearContent();
+  Logger.log('Contraseñas vaciadas: ' + filled + ' de ' + n + ' filas');
+  return filled;
 }

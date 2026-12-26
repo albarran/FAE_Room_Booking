@@ -63,7 +63,7 @@ const SHEET_ID = '<sheet-id-del-paso-1>';
 const ADMIN_EMAILS = ['tu-email@tu-dominio'];
 const GOOGLE_CLIENT_ID = '<mismo-client-id>';
 const GOOGLE_AUTH_DOMAINS = ['gmail.com', '<tu-dominio-google>'];
-const PASSWORD_DOMAINS = ['<tu-dominio-sin-google>']; // o []
+const AUTO_ALLOWED_DOMAINS = ['gmail.com', '<tu-dominio-google>']; // entran sin allowlist
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 ```
 
@@ -93,6 +93,9 @@ Acepta los permisos OAuth la primera vez. Esto crea pestañas `users`,
 `bookings`, `allowlist` y añade tu email a `allowlist`.
 
 Si vienes de una versión vieja (3 cols en `users`): correr también `migrateUsers`.
+Si esa versión guardaba contraseñas: **después** de publicar el backend nuevo (paso 7),
+correr una vez `clearLegacyPasswords`, que vacía la columna `pass` sin borrar filas ni
+sesiones. Con el backend antiguo aún publicado, una contraseña vacía daría acceso.
 
 ## 7. Crear el Web App deployment
 
