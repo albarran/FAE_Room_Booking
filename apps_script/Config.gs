@@ -38,5 +38,9 @@ const GOOGLE_AUTH_DOMAINS = ['gcloud.ua.es', 'gmail.com'];
 // los que además están en GOOGLE_AUTH_DOMAINS.
 const AUTO_ALLOWED_DOMAINS = ['gcloud.ua.es', 'gmail.com'];
 
+// config.js publicado: de ahí lee el backend SEMINARS y BLOCKS, para no
+// mantenerlos en dos sitios. Se relee como mucho cada 5 minutos.
+const FRONTEND_CONFIG_URL = 'https://dfae-ua.github.io/FAE_Room_Booking/config.js';
+
 // Duración de la sesión (en ms).
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 días

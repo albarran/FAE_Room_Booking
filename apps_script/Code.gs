@@ -269,6 +269,76 @@ function getBookings(body, caller) {
 
 // ─── Endpoints protegidos (caller ya verificado) ────────
 
+// ─── Seminarios y bloqueos (SEMINARS y BLOCKS de config.js) ─
+
+// Extrae los objetos planos de `const NAME = [ {clave: "valor", …}, … ];`.
+// Se lee como texto, sin eval: nada de lo descargado se ejecuta aquí.
+function parseConfigList(js, name) {
+  // Quita comentarios (también a mitad de línea) sin tocar los «//» de dentro de una cadena.
+  const src = js.replace(/("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|\/\*[\s\S]*?\*\/|\/\/.*$/gm, (all, str) => str || '');
+  const at = new RegExp('^\\s*const\\s+' + name + '\\s*=\\s*\\[', 'm').exec(src);
+  if (!at) throw new Error('config.js sin ' + name);
+  const body = src.slice(at.index + at[0].length);
+  // Recorre objetos completos (las cadenas pueden llevar llaves o corchetes) hasta el `]`.
+  const token = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[{}\]]/g;
+  const out = [];
+  let m, open = -1;
+  while ((m = token.exec(body))) {
+    if (m[0] === '{') open = m.index;
+    else if (m[0] === '}') {
+      const o = {}, field = /(\w+)["']?\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/g;
+      const text = body.slice(open + 1, m.index);
+      let f;
+      while ((f = field.exec(text))) o[f[1]] = f[2].slice(1, -1);
+      out.push(o);
+    } else if (m[0] === ']') return out;
+  }
+  throw new Error('config.js: ' + name + ' sin cerrar');
+}
+
+// Franja normalizada, o null si le falta algún dato (se ignora y queda en el registro).
+function fixedSlot(kind, room, from, to, start, end) {
+  const s = { kind: kind, room: room, from: fmtDateCell(from), to: fmtDateCell(to), start: fmtTimeCell(start), end: fmtTimeCell(end) };
+  const ok = s.room && [s.from, s.to].every(d => /^\d{4}-\d{2}-\d{2}$/.test(d)) && [s.start, s.end].every(t => /^\d{2}:\d{2}$/.test(t));
+  if (!ok) console.error('config.js, franja incompleta: ' + JSON.stringify(s));
+  return ok ? s : null;
+}
+
+// Franjas no reservables. Si GitHub no responde vale la última copia (6 h) y,
+// sin ella, se sigue sin seminarios: mejor eso que impedir toda reserva.
+function fixedSlots() {
+  let cache = null;
+  try {
+    cache = CacheService.getScriptCache();
+    const hit = cache.get('fixed');
+    if (hit) return JSON.parse(hit);
+    const res = UrlFetchApp.fetch(FRONTEND_CONFIG_URL, { muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) throw new Error('config.js HTTP ' + res.getResponseCode());
+    const js = res.getContentText();
+    const slots = parseConfigList(js, 'SEMINARS')
+      .map(s => fixedSlot('seminar', s.room, s.date, s.date, s.start, s.end))
+      .concat(parseConfigList(js, 'BLOCKS')
+        .map(b => fixedSlot('block', b.room, b.dateStart, b.dateEnd, b.start || '00:00', b.end || '24:00')))
+      .filter(Boolean);
+    const json = JSON.stringify(slots);
+    try {
+      cache.put('fixed', json, 300);
+      cache.put('fixed_last', json, 21600);
+    } catch (e) { console.error('fixedSlots, caché: ' + e); }
+    return slots;
+  } catch (err) {
+    console.error('fixedSlots: ' + err);
+    try {
+      const last = cache && cache.get('fixed_last');
+      if (last) {
+        cache.put('fixed', last, 60); // no reintentar la descarga en cada reserva
+        return JSON.parse(last);
+      }
+    } catch (e) {}
+    return [];
+  }
+}
+
 const PAST_MSG = 'Cannot book in the past';
 
 function addBooking(body, caller) {
@@ -294,6 +364,8 @@ function addBooking(body, caller) {
   if (date < Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd')) {
     return { error: PAST_MSG };
   }
+  const fixed = fixedSlots().find(s => s.room === room && s.from <= date && date <= s.to &&
+    s.start < end && s.end > start);
   // Lock: el check de conflicto + appendRow no son atómicos; sin lock,
   // dos peticiones simultáneas pueden crear una doble reserva.
   const lock = LockService.getScriptLock();
@@ -317,6 +389,9 @@ function addBooking(body, caller) {
       String(r[4]).toLowerCase() === email &&
       String(r[5]).trim() === note
     )) return { ok: true, existing: true };
+    if (fixed) {
+      return { error: 'Conflicts with a ' + fixed.kind + ' (' + fixed.start + '–' + fixed.end + '). Reload the page to see it.' };
+    }
     const conflict = data.find(r =>
       r[0] === room &&
       fmtDateCell(r[1]) === date &&

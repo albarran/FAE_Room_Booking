@@ -200,6 +200,9 @@ para José Antonio Espín, que finalmente no viene este semestre).
 
 Definidos en el array `SEMINARS` dentro de `config.js` (hardcoded, no en la Sheet).
 Para añadir seminarios: editar el array `SEMINARS` en `config.js`.
+El backend lee `SEMINARS` y `BLOCKS` del `config.js` publicado (`FRONTEND_CONFIG_URL` en `Config.gs`,
+caché de 5 min) y rechaza las reservas que los pisen; no hay que desplegarlo al cambiar la lista.
+Las entradas deben ser objetos planos con valores entre comillas simples o dobles.
 
 | ID | Espacio | Fecha | Horario | Ponente |
 |----|---------|-------|---------|---------|
